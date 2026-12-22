@@ -1,0 +1,8 @@
+node_modules/
+dist/
+/bin/
+/spool/
+*.local.json
+.env
+.DS_Store
+CLAUDE.local.md
