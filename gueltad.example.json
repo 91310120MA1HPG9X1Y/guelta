@@ -1,0 +1,11 @@
+{
+  "listen": "127.0.0.1:8080",
+  "admin_listen": "127.0.0.1:9090",
+  "prefix": "/g",
+  "clickhouse": { "url": "http://127.0.0.1:8123/", "user": "default", "password": "" },
+  "spool": { "dir": "spool", "max_mb": 2048 },
+  "trusted_proxies": ["127.0.0.1/32"],
+  "country_header": "",
+  "limits": { "ip_per_second": 50, "ip_burst": 500, "app_per_second": 200, "app_burst": 1000 },
+  "apps": [{ "id": "demo", "key": "pk_demo" }]
+}

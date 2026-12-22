@@ -1,0 +1,118 @@
+package server
+
+import (
+	"fmt"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"guelta/internal/metrics"
+	"guelta/internal/spool"
+)
+
+const good = `{"v":1,"key":"pk","uid":"9b2e6c0f7a1d4e53b8c6a0f1d2e3b4c5","sid":"1c7d5a90e2f34b68a9d0c1b2e3f4a5b6","t0":1,"sent":1,"av":"1","sv":"1","ev":[{"q":1,"n":"x","t":1,"a":0}]}`
+
+func setup(t *testing.T, maxBytes int64, lim Limits) *Server {
+	t.Helper()
+	sp, err := spool.Open(spool.Options{Dir: t.TempDir(), MaxBytes: maxBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sp.Close)
+	return New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: lim}, sp, &metrics.Registry{})
+}
+
+func post(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.Public().ServeHTTP(w, httptest.NewRequest("POST", "/g/v1/b", strings.NewReader(body)))
+	return w
+}
+
+func TestStatusCodes(t *testing.T) {
+	s := setup(t, 1<<20, Limits{1000, 1000, 1000, 1000})
+	for name, c := range map[string]struct {
+		body string
+		want int
+	}{
+		"ok":          {good, 204},
+		"malformed":   {"{", 400},
+		"unknown key": {strings.Replace(good, `"pk"`, `"no"`, 1), 403},
+		"at limit":    {good + strings.Repeat(" ", 64<<10-len(good)), 204},
+		"over limit":  {good + strings.Repeat(" ", 64<<10-len(good)+1), 413},
+	} {
+		w := post(s, c.body)
+		if w.Code != c.want || w.Body.Len() != 0 || w.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("%s: %d %q %v, want %d", name, w.Code, w.Body, w.Header(), c.want)
+		}
+	}
+}
+
+func TestFullSpoolIs503(t *testing.T) {
+	s := setup(t, 1, Limits{1000, 1000, 1000, 1000})
+	if c := post(s, good).Code; c != 204 {
+		t.Fatal(c)
+	}
+	if c := post(s, good).Code; c != 503 {
+		t.Error(c)
+	}
+	w := httptest.NewRecorder()
+	s.Private().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+	if w.Code != 503 {
+		t.Error("healthz", w.Code)
+	}
+	w = httptest.NewRecorder()
+	s.Private().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{`guelta_requests_total{status="503"} 1`, `guelta_events_total{app="demo"} 1`, "guelta_spool_bytes "} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("metrics lack %s:\n%s", want, w.Body)
+		}
+	}
+}
+
+func TestRateLimits(t *testing.T) {
+	for name, lim := range map[string]Limits{"ip": {1, 2, 1000, 1000}, "app": {1000, 1000, 1, 2}} {
+		s := setup(t, 1<<20, lim)
+		var got []int
+		for range 3 {
+			got = append(got, post(s, good).Code)
+		}
+		if fmt.Sprint(got) != "[204 204 429]" {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	l, now := newLimiter[int](1, 1), time.Now()
+	l.now = func() time.Time { return now }
+	if !l.allow(1) || l.allow(1) || !l.allow(2) {
+		t.Error("buckets are not independent")
+	}
+	now = now.Add(2 * time.Minute)
+	if !l.allow(1) || len(l.buckets) != 1 {
+		t.Error("bucket did not refill, or stale buckets were kept:", len(l.buckets))
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, c := range []struct {
+		remote, xff, want string
+		via               bool
+	}{
+		{"1.2.3.4:5", "9.9.9.9", "1.2.3.4", false}, // spoofed header from outside
+		{"10.0.0.1:5", "9.9.9.9, 1.2.3.4", "1.2.3.4", true},
+		{"10.0.0.1:5", "1.2.3.4, 10.0.0.2", "1.2.3.4", true},
+		{"10.0.0.1:5", "", "10.0.0.1", true},
+		{"[::ffff:1.2.3.4]:5", "", "1.2.3.4", false},
+	} {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RemoteAddr = c.remote
+		r.Header.Set("X-Forwarded-For", c.xff)
+		if ip, via := clientIP(r, trusted); ip.String() != c.want || via != c.via {
+			t.Errorf("%+v: got %v %v", c, ip, via)
+		}
+	}
+	if limitKey(netip.MustParseAddr("2001:db8::1")) != limitKey(netip.MustParseAddr("2001:db8::ffff")) {
+		t.Error("one IPv6 /64 has several buckets")
+	}
+}

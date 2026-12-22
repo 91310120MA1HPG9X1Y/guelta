@@ -73,15 +73,19 @@ request -> validate and normalise -> append to spool -> fsync -> 204
 
 - **Spool.** Length- and checksum-prefixed records in append-only segments, sealed at 8 MB or 5 s. Concurrent requests share one fsync. After a crash, reading stops at the first incomplete record, which was never acknowledged.
 - **Loader.** One INSERT per segment, using the segment ID as `insert_deduplication_token`. A crash between INSERT and delete replays safely.
-- **Poison segments.** One badly typed row fails a whole INSERT, so rows are strictly typed before they reach the spool. If ClickHouse still rejects a segment for its data, it is moved to `failed/` and reported; it never blocks later segments.
+- **Bad rows.** One badly typed row fails a whole INSERT, so rows are strictly typed before they reach the spool. If ClickHouse still refuses a segment for its data, the loader halves it until the bad rows are isolated, stores those in `rejects` and loads the rest.
+- **Failed segments.** A segment is moved to `failed/` if it has more than 50 bad rows, is damaged on disk, or keeps failing for an unknown reason while others load. It never blocks later segments. To retry one, stop `gueltad`, move the file back to the spool directory and start again.
 - **Backpressure.** If ClickHouse is down the spool grows to its limit, then the server returns 503 and clients keep their data.
 - **Single writer.** A lock file prevents two processes from sharing a spool directory.
 - **Configuration.** Listen address, path prefix, ClickHouse URL, spool path and limit, trusted proxies, and the app list (ID and public key).
-- **Operations.** `/healthz` and `/metrics` on a separate private listener.
+- **Operations.** `/healthz` and `/metrics` on a separate private listener. Health covers accepting data (disk and spool space), not ClickHouse. Alert on `guelta_spool_oldest_seconds` (loading has stalled) and `guelta_spool_failed_segments`.
+- **Durability of ClickHouse.** By default ClickHouse does not fsync inserts, so a power cut could lose rows whose segment was already deleted. The schema turns fsync on.
 
 ### Abuse
 
-The write key ships in client code and is not a secret. Protection is by body size, event count and rate limits. Per-IP limits must be generous because mobile carriers place many players behind one address. Per-app limits are the real ceiling.
+The write key ships in client code and is not a secret. Protection is by body size, event count and rate limits. Per-IP limits must be generous because mobile carriers place many players behind one address. Per-app limits are the real ceiling. Defaults: 50 requests/s per IP (burst 500; IPv6 is grouped by /64) and 200 requests/s per app (burst 1000).
+
+`ctx` is copied to every row, so it is capped at 16 entries and 1 KB. Invalid entries are ignored rather than failing the batch, because a 400 makes the client delete its data.
 
 ## Storage
 
@@ -92,11 +96,22 @@ See `schema/001_init.sql`. Main choices:
 - **Query the `events` view, not `events_raw`.** The view removes retry duplicates.
 - **Properties are a JSON column.** A property sent as both `3` and `"3"` is stored as two types, and `props.level.:Int64` returns NULL for the string. Dashboards should use `toInt64OrNull(toString(props.level))`.
 
+The `dropped` count is stored on the first row of a batch only, so `sum(dropped)` over the view is correct.
+
 Verified on ClickHouse 25.8.33: segment replay across two partitions, retries landing in different months, and invalid client clocks. Query speed of the view at production volume is not yet measured (M3).
 
 ## Expected load
 
-Assuming 50,000 daily players, 3 sessions each and 40 events per session: 6 million events a day, about 70 per second on average, in roughly 5 requests per second. Peaks may be ten times higher. A single small server is expected to suffice; M1 includes a load test to confirm it.
+Assuming 50,000 daily players, 3 sessions each and 40 events per session: 6 million events a day, about 70 per second on average, in roughly 5 requests per second. Peaks may be ten times higher. A single small server suffices.
+
+Measured with `TestLoad` on one 4-core, 8 GB machine that also ran ClickHouse and the load generator, with 40 events per request:
+
+| Load | Events/s | p50 | p99 |
+|---|---|---|---|
+| Steady 500 requests/s | 20,000 | 20 ms | 159 ms |
+| 64 clients, as fast as possible | 50,000 | 46 ms | 105 ms |
+
+No event was lost or duplicated, the backlog cleared 5 s after the load stopped, and `gueltad` peaked at 95 MB of memory. These runs last seconds; long-term merge load and query speed are not covered.
 
 ## Changing the endpoint
 
