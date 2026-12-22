@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,38 @@ func TestClientIP(t *testing.T) {
 	}
 	if limitKey(netip.MustParseAddr("2001:db8::1")) != limitKey(netip.MustParseAddr("2001:db8::ffff")) {
 		t.Error("one IPv6 /64 has several buckets")
+	}
+}
+
+func TestHealthRecoversWithoutTraffic(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	sp, err := spool.Open(spool.Options{Dir: dir, MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sp.Close)
+	s := New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: Limits{1000, 1000, 1000, 1000}}, sp, &metrics.Registry{})
+	health := func() int {
+		w := httptest.NewRecorder()
+		s.Private().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+		return w.Code
+	}
+	if err := os.Chmod(dir, 0o550); err != nil {
+		t.Fatal(err)
+	}
+	if c := post(s, good).Code; c != 503 || health() != 503 {
+		t.Errorf("post %d, health %d on a broken disk", c, health())
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if c := health(); c != 200 {
+		t.Errorf("health %d after the disk recovered", c)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 2 { // lock and failed/
+		t.Errorf("health check left files behind: %v", left)
 	}
 }

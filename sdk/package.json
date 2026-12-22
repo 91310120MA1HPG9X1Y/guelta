@@ -1,0 +1,23 @@
+{
+  "name": "guelta",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline-first telemetry for web games on low-end phones",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/guelta.mjs",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && node build.mjs",
+    "test": "node --test test/sdk.test.mjs",
+    "test:stack": "node --test test/stack.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  }
+}

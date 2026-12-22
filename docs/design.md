@@ -4,7 +4,7 @@
 
 1. **Never harm the game.** No thrown errors, no blocking, no visible jank, no dependency on the network.
 2. **Survive bad networks.** Events are kept on the device until the server confirms them.
-3. **Low overhead.** SDK under 3 KB gzipped; storage writes at most every 30 s plus key moments.
+3. **Low overhead.** SDK under 3.5 KB gzipped; storage writes at most every 30 s plus key moments.
 4. **Accept freely, analyse later.** New events and properties need no server or schema change.
 5. **Operable by one person.** One binary with no runtime dependency except ClickHouse.
 
@@ -15,6 +15,7 @@ Not goals: real-time analytics, session replay, autocapture, feature flags, a cu
 Delivery is **at least once from device storage to ClickHouse, and deduplicated when queried**. An event is lost only if:
 
 - the page dies before the event is first written to storage (up to 30 s of non-critical events);
+- the whole browser or app is killed before it writes `localStorage` to disk. Chromium does this about once a minute (measured on desktop: lost at 52 s, kept at 58 s), and a page cannot hasten it. A crashed tab is not affected, and an app is normally hidden before it is killed, which triggers an upload;
 - the player never returns and the last upload failed;
 - the browser clears storage, or the local cap or age limit is reached;
 - the server's disk is lost before its spool is loaded.
@@ -37,10 +38,12 @@ An empty `endpoint` disables the SDK completely.
 ### Queue
 
 - `track()` only appends to memory.
-- Memory is persisted to `localStorage` every 30 s if changed, on critical events (level end, ad result), when the page is hidden, and **always before sending**.
-- Each page session has its own storage key, so two tabs never overwrite each other.
-- At startup, queues from earlier sessions are adopted if untouched for 2 minutes. Sending one twice is harmless.
-- Caps: 200 KB and 14 days. The oldest session is dropped first and the drop is reported in `dropped`.
+- Memory is persisted to `localStorage` every 30 s if changed, on critical events (level end, ad result), when the page is hidden, and **always before sending**. Events tracked while hidden are saved the same way and sent later.
+- Each page session has its own storage keys, so two tabs never overwrite each other.
+- A session is stored as chunks of about 8 KB. Only the last one is ever rewritten, so a save stays cheap however large the backlog is.
+- At startup, queues from earlier sessions are adopted if untouched for 2 minutes. Sending one twice is harmless. The adopting page may add one `session_ping` for unreported play time, so a page reports its own play time whenever it is hidden, even offline; otherwise both could use the same `seq`.
+- Caps: 500 KB and 30 days. The oldest events are dropped first and the drop is reported in `dropped`. The 500 KB are shared by all games on the origin, because browsers allow an origin only about 5 MB and game saves need it.
+- If storage is full, the SDK frees its own old data, then continues in memory. The part already stored is sent by a later page. It never touches other keys.
 - If storage is unavailable the SDK runs from memory and marks the player `ephemeral`.
 
 ### Upload
@@ -50,16 +53,27 @@ An empty `endpoint` disables the SDK completely.
 | 20 s of visible time | Captures players who leave early and never return |
 | Every 5 minutes | Normal cadence |
 | Page hidden | Last reliable moment on mobile |
-| Startup (about 5 s, with jitter) and `online` | Drains leftovers |
+| Startup (about 5 s, with jitter) and `online` | Drains leftovers; does not replace the upload at 20 s |
 
-- Uses `fetch` with `keepalive`. Events are deleted **only after a 2xx response**.
-- `sendBeacon` is the fallback when `fetch` is missing or refuses. It cannot confirm delivery, so the events stay queued.
-- One request in flight at a time. Retries back off from 30 s to 15 min with jitter.
-- Batches stay under 48 KB, below the browser's 64 KiB keepalive limit, which other scripts on the page share.
+- Events are deleted **only after a 204**. A captive portal may answer 200.
+- `keepalive` is used only when the page is being hidden. Browsers allow 64 KB of such requests at a time and release it late, so using it for a backlog makes them refuse the next batch.
+- The exit upload repeats events that an ordinary request was still carrying, because the browser may cancel that request.
+- Browsers without `keepalive` use `sendBeacon` on exit. It cannot confirm delivery, so the events stay queued.
+- Browsers without `fetch` are not supported; the SDK does nothing there.
+- One request in flight at a time, except on exit. A request is given up after 60 s. Retries back off from 30 s to 15 min with jitter.
+- Batches stay under 48 KB and 500 events. After a timeout or a 408 the limit is halved until the page closes, down to one chunk, so a very slow link still makes progress.
 
 ### Play time
 
 Visible time is accumulated from a monotonic clock and stamped on every event as `active_ms`. The 30 s checkpoint updates the stored total without queuing an event. It becomes a single `session_ping` when a batch is built, so an idle player costs almost nothing.
+
+### Consent
+
+The default is `pending`: nothing is read, stored or sent until the game calls `setConsent("granted")` or passes it to `init`. Up to 1000 events wait in memory. Withdrawing consent erases the queue and the player ID, and stops other open tabs of the same game. Those resume under the new ID if consent is granted again.
+
+### Cost
+
+Measured in desktop Chromium slowed to 1/6 CPU speed: `track()` 0.06 ms, saving a critical event about 2 ms, saving 30 KB of events with a full queue 1 ms (worst 13 ms), starting an upload with a full queue 25 ms. Real low-end phones have not been measured.
 
 ## Server: `gueltad`
 
@@ -71,14 +85,14 @@ request -> validate and normalise -> append to spool -> fsync -> 204
                           sealed segment -> one INSERT -> delete segment
 ```
 
-- **Spool.** Length- and checksum-prefixed records in append-only segments, sealed at 8 MB or 5 s. Concurrent requests share one fsync. After a crash, reading stops at the first incomplete record, which was never acknowledged.
+- **Spool.** Length- and checksum-prefixed records in append-only segments, sealed at 8 MB or 5 s. Concurrent requests share one fsync. An unreadable end is expected only in a segment left by a crash, where it was never acknowledged; it is logged. In any other place the reader skips to the next valid record, and the segment counts as damaged.
 - **Loader.** One INSERT per segment, using the segment ID as `insert_deduplication_token`. A crash between INSERT and delete replays safely.
 - **Bad rows.** One badly typed row fails a whole INSERT, so rows are strictly typed before they reach the spool. If ClickHouse still refuses a segment for its data, the loader halves it until the bad rows are isolated, stores those in `rejects` and loads the rest.
-- **Failed segments.** A segment is moved to `failed/` if it has more than 50 bad rows, is damaged on disk, or keeps failing for an unknown reason while others load. It never blocks later segments. To retry one, stop `gueltad`, move the file back to the spool directory and start again.
+- **Failed segments.** A segment is moved to `failed/` if it has more than 50 bad rows, is damaged on disk (its readable part is loaded first), or keeps failing for an unknown reason, including a read error, while others load. It never blocks later segments. To retry one, stop `gueltad`, move the file back to the spool directory and start again.
 - **Backpressure.** If ClickHouse is down the spool grows to its limit, then the server returns 503 and clients keep their data.
 - **Single writer.** A lock file prevents two processes from sharing a spool directory.
 - **Configuration.** Listen address, path prefix, ClickHouse URL, spool path and limit, trusted proxies, and the app list (ID and public key).
-- **Operations.** `/healthz` and `/metrics` on a separate private listener. Health covers accepting data (disk and spool space), not ClickHouse. Alert on `guelta_spool_oldest_seconds` (loading has stalled) and `guelta_spool_failed_segments`.
+- **Operations.** `/healthz` and `/metrics` on a separate private listener. Health covers accepting data (disk and spool space), not ClickHouse. After a failed write each health check tries the disk again, so it recovers without traffic. Alert on `guelta_spool_oldest_seconds` (loading has stalled) and `guelta_spool_failed_segments`.
 - **Durability of ClickHouse.** By default ClickHouse does not fsync inserts, so a power cut could lose rows whose segment was already deleted. The schema turns fsync on.
 
 ### Abuse

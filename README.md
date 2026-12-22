@@ -4,7 +4,7 @@ Offline-first telemetry for web games played on low-end phones and unreliable ne
 
 A *guelta* is a pool in the Sahara that holds water between rare rains. The SDK works the same way: events collect on the device and drain when the network allows.
 
-> **Status: M1.** Protocol v1 is frozen and the server works. The browser SDK (M2) does not exist yet.
+> **Status: M2.** Protocol v1 is frozen; the server and the browser SDK work. Neither has been used in production.
 
 ## What it is for
 
@@ -27,6 +27,22 @@ game + SDK  ->  reverse proxy  ->  gueltad (Go)  ->  ClickHouse  ->  Metabase
 | [docs/privacy.md](docs/privacy.md) | What is and is not collected |
 | [schema/001_init.sql](schema/001_init.sql) | ClickHouse schema |
 
+## Using the SDK
+
+```sh
+cd sdk && npm ci && npm run build     # dist/guelta.js and dist/guelta.mjs
+```
+
+```html
+<script src="guelta.js"></script>
+<script>
+  const g = guelta.init({ endpoint: "https://t.example.com/g", key: "pk_demo", version: "1.4.0", consent: "granted" });
+  g.track("level_start", { level: 3, attempt: 1 });
+</script>
+```
+
+Without `consent: "granted"`, events wait in memory until `g.setConsent("granted")`. An empty `endpoint` disables the SDK. See [docs/events.md](docs/events.md) for event names.
+
 ## Running the server
 
 Needs Go 1.26+ to build and ClickHouse 25.3+ to run.
@@ -46,6 +62,10 @@ Put a TLS reverse proxy in front of `listen`, list it in `trusted_proxies` and h
 go test -race ./...
 go test -tags e2e ./test -run 'Crash|Outage|Replay|Refused' -v   # needs Docker
 go test -tags e2e ./test -run Load -v                            # run alone
+
+cd sdk && npx playwright-core install chromium                   # once
+npm run build && npm test                                        # SDK in real Chromium
+npm run test:stack                                               # browser to ClickHouse; needs Docker
 ```
 
 ## License

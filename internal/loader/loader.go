@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -44,6 +45,10 @@ var dataErrors = map[int]bool{
 	72:  true, // CANNOT_PARSE_NUMBER
 	117: true, // INCORRECT_DATA
 }
+
+// errUnreachable marks failures to talk to ClickHouse, as opposed to its refusals and
+// to local errors, which concern one segment.
+var errUnreachable = errors.New("clickhouse is unreachable")
 
 type Config struct {
 	URL      string
@@ -114,13 +119,13 @@ func (l *Loader) pass(ctx context.Context) bool {
 			healthy, consecutive = true, 0
 			continue
 		}
-		ce, answered := err.(*chError)
+		ce, _ := err.(*chError)
 		l.errors.Add(fmt.Sprintf(`code="%d"`, codeOf(ce)), 1)
 		l.log.Warn("segment not loaded", "segment", seg.ID, "attempt", l.attempts[seg.ID]+1, "error", err)
-		if !answered {
-			return false // unreachable: the other segments would fail too
+		if errors.Is(err, errUnreachable) {
+			return false // the other segments would fail too
 		}
-		if dataErrors[ce.code] || (healthy && l.attempts[seg.ID] >= suspectAttempts) {
+		if dataErrors[codeOf(ce)] || (healthy && l.attempts[seg.ID] >= suspectAttempts) {
 			if err := l.spool.Quarantine(seg); err != nil {
 				l.log.Error("cannot quarantine segment", "segment", seg.ID, "error", err)
 				clean = false
@@ -143,6 +148,9 @@ func (l *Loader) load(ctx context.Context, seg spool.Segment) error {
 	c, err := l.spool.Read(seg)
 	if err != nil {
 		return err
+	}
+	if c.Unread > 0 && !c.Damaged {
+		l.log.Warn("ignored the unreadable end of a segment, normally a write cut off by a crash", "segment", seg.ID, "bytes", c.Unread)
 	}
 	rows := bytes.SplitAfter(bytes.TrimSuffix(c.Events, []byte("\n")), []byte("\n"))
 	bad, err := l.insertRows(ctx, seg.ID+"-e", rows, maxBadRows)
@@ -252,13 +260,16 @@ func (l *Loader) insert(ctx context.Context, table, token string, rows []byte) e
 	}
 	res, err := l.client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errUnreachable, err)
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	header := res.Header.Get("X-ClickHouse-Exception-Code")
 	if res.StatusCode == http.StatusOK && header == "" {
-		return err
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUnreachable, err)
+		}
+		return nil
 	}
 	code, _ := strconv.Atoi(header)
 	msg := strings.TrimSpace(string(body))

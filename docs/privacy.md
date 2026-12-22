@@ -14,7 +14,7 @@ This describes what the software does. It is not legal advice; operators must ch
 |---|---|
 | `granted` | Normal operation |
 | `pending` | Events stay in memory; nothing is stored or sent |
-| `denied` | Nothing is collected; local data is erased |
+| `denied` | Nothing is collected; local data is erased, and other open tabs of the game stop too |
 
 The operator chooses the initial state and obtains consent. Some laws, including Nigeria's 2025 GAID, require consent for non-essential tracking technologies similar to cookies.
 

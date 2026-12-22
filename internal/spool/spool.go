@@ -52,6 +52,8 @@ type Options struct {
 type Segment struct {
 	ID    string
 	Bytes int64
+
+	recovered bool // left by an earlier process, so its end may be torn
 }
 
 // Created is the time encoded in the segment ID.
@@ -142,7 +144,7 @@ func (s *Spool) recover() error {
 		if err != nil {
 			return err
 		}
-		s.sealed = append(s.sealed, Segment{id, info.Size()})
+		s.sealed = append(s.sealed, Segment{ID: id, Bytes: info.Size(), recovered: true})
 		s.sealedSz += info.Size()
 	}
 	failed, err := os.ReadDir(filepath.Join(s.opt.Dir, failedDir))
@@ -310,9 +312,12 @@ func (s *Spool) Sealed() []Segment {
 // Contents is the readable part of a segment.
 type Contents struct {
 	Events, Rejects []byte
-	// Damaged is set when valid frames follow an unreadable one. A torn tail after a
-	// crash is normal and does not set it.
+	// Damaged is set when acknowledged frames may be missing: valid frames follow an
+	// unreadable part, or a segment sealed by this process cannot be read completely.
 	Damaged bool
+	// Unread counts the bytes after the last valid frame. In a recovered segment they
+	// are normally a write that a crash cut off, which was never acknowledged.
+	Unread int
 }
 
 func (s *Spool) Read(seg Segment) (Contents, error) {
@@ -320,31 +325,50 @@ func (s *Spool) Read(seg Segment) (Contents, error) {
 	if err != nil {
 		return Contents{}, err
 	}
-	return decode(data), nil
+	if seg.recovered {
+		return decode(data), nil
+	}
+	// Bytes covers exactly the acknowledged frames; a failed write may have left more.
+	c := decode(data[:min(int64(len(data)), seg.Bytes)])
+	c.Damaged = c.Damaged || c.Unread > 0 || int64(len(data)) < seg.Bytes
+	return c, nil
 }
 
+// decode reads every valid frame. After an unreadable part it searches for the next one.
 func decode(data []byte) (c Contents) {
-	bad := false
-	for len(data) >= headerSize {
-		n := int(binary.LittleEndian.Uint32(data))
-		if n == 0 || n > maxFrame || len(data) < headerSize+n {
-			break
+	for len(data) > 0 {
+		body := frame(data)
+		if body == nil {
+			c.Unread++
+			data = data[1:]
+			continue
 		}
-		body := data[8 : headerSize+n]
-		if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(data[4:]) {
-			bad = true
+		c.Damaged = c.Damaged || c.Unread > 0
+		c.Unread = 0
+		if body[0] == KindEvents {
+			c.Events = append(c.Events, body[1:]...)
 		} else {
-			c.Damaged = c.Damaged || bad
-			switch body[0] {
-			case KindEvents:
-				c.Events = append(c.Events, body[1:]...)
-			case KindRejects:
-				c.Rejects = append(c.Rejects, body[1:]...)
-			}
+			c.Rejects = append(c.Rejects, body[1:]...)
 		}
-		data = data[headerSize+n:]
+		data = data[headerSize-1+len(body):]
 	}
 	return c
+}
+
+// frame returns the kind byte and payload of the frame data starts with, or nil.
+func frame(data []byte) []byte {
+	if len(data) < headerSize || (data[8] != KindEvents && data[8] != KindRejects) {
+		return nil
+	}
+	n := int(binary.LittleEndian.Uint32(data))
+	if n == 0 || n > maxFrame || len(data) < headerSize+n {
+		return nil
+	}
+	body := data[8 : headerSize+n]
+	if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(data[4:]) {
+		return nil
+	}
+	return body
 }
 
 // Remove deletes a loaded segment.
@@ -383,6 +407,25 @@ func (s *Spool) Stats() Stats {
 		st.Err = ErrFull
 	}
 	return st
+}
+
+// Check reports whether the spool can accept data. After a failed write it tries the
+// disk again, because without traffic nothing else would notice a recovery.
+func (s *Spool) Check() error {
+	err := s.Stats().Err
+	if err == nil || errors.Is(err, ErrFull) {
+		return err
+	}
+	f, err := os.CreateTemp(s.opt.Dir, "check-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, err := f.Write(make([]byte, 64<<10)); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // Close seals the current segment and releases the directory.

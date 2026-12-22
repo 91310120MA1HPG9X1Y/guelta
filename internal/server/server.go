@@ -80,7 +80,7 @@ func (s *Server) Public() http.Handler {
 func (s *Server) Private() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		if err := s.spool.Stats().Err; err != nil {
+		if err := s.spool.Check(); err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}

@@ -102,6 +102,49 @@ func TestCorruptionInTheMiddleIsReported(t *testing.T) {
 	}
 }
 
+func TestCorruptLengthLosesOnlyItsFrame(t *testing.T) {
+	data := appendFrame(nil, KindEvents, []byte("one\n"))
+	at := len(data)
+	data = appendFrame(data, KindEvents, []byte("two\n"))
+	data = appendFrame(data, KindRejects, []byte("three\n"))
+	for bit := range 32 {
+		bad := append([]byte(nil), data...)
+		bad[at+bit/8] ^= 1 << (bit % 8)
+		if c := decode(bad); string(c.Events) != "one\n" || string(c.Rejects) != "three\n" || !c.Damaged {
+			t.Errorf("bit %d: %q %q damaged=%v", bit, c.Events, c.Rejects, c.Damaged)
+		}
+	}
+}
+
+// Only a segment from an earlier process may have a torn end.
+func TestUnreadableEnd(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, Options{Dir: dir, SegmentBytes: 1})
+	if err := s.Append([]byte("one\n"), []byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	<-s.Notify()
+	seg := s.Sealed()[0]
+	data, err := os.ReadFile(s.path(seg.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	for _, d := range [][]byte{data, data[:len(data)-3]} {
+		if err := os.WriteFile(s.path(seg.ID), d, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := s.Read(seg); err != nil || string(c.Events) != "one\n" || !c.Damaged {
+			t.Errorf("sealed here: %+v %v", c, err)
+		}
+	}
+	s.Close()
+	s = open(t, Options{Dir: dir})
+	if c, err := s.Read(s.Sealed()[0]); err != nil || string(c.Events) != "one\n" || c.Damaged || c.Unread == 0 {
+		t.Errorf("recovered: %+v %v", c, err)
+	}
+}
+
 func TestFullThenDrained(t *testing.T) {
 	s := open(t, Options{Dir: t.TempDir(), MaxBytes: 100, SegmentBytes: 1})
 	if err := s.Append(make([]byte, 200), nil); err != nil {
