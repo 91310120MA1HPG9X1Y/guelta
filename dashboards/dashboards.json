@@ -1,0 +1,42 @@
+{
+  "Overview": {
+    "description": "How many people play, and for how long.",
+    "cards": [
+      { "query": "daily_players", "title": "Players per day", "display": "line", "x": "day", "y": ["players", "new_players", "sessions"], "missing": "zero", "at": [0, 0, 24, 7] },
+      { "query": "play_time", "title": "Play time per day (minutes)", "display": "line", "x": "day", "y": ["median_session_minutes", "minutes_per_player"], "missing": "none", "at": [7, 0, 12, 7] },
+      { "query": "session_length", "title": "Session length", "display": "bar", "x": "length", "y": ["sessions"], "at": [7, 12, 12, 7] },
+      { "query": "countries", "title": "Countries", "display": "table", "at": [14, 0, 24, 6] }
+    ]
+  },
+  "Levels": {
+    "description": "Where players stop and which levels are too hard.",
+    "cards": [
+      { "query": "level_funnel", "title": "Players by level", "display": "bar", "x": "level", "y": ["players_started", "players_cleared", "stopped_here"], "at": [0, 0, 24, 8] },
+      { "query": "level_difficulty", "title": "Level difficulty", "display": "table", "percent": ["fail_rate"], "at": [8, 0, 24, 9] }
+    ]
+  },
+  "Ads": {
+    "description": "Rewarded ads: offered, accepted, completed.",
+    "cards": [
+      { "query": "ad_funnel", "title": "Rewarded ads", "display": "funnel", "x": "stage", "y": ["ads"], "at": [0, 0, 24, 6] },
+      { "query": "ads_by_level", "title": "Ads by level", "display": "table", "percent": ["accept_rate", "completion_rate"], "at": [6, 0, 24, 9] }
+    ]
+  },
+  "Retention": {
+    "description": "Do new players come back? Days are UTC.",
+    "days": 45,
+    "cards": [
+      { "query": "retention_curve", "title": "Retention by days since first visit", "display": "line", "x": "days_since_first", "y": ["retention"], "percent": ["retention"], "at": [0, 0, 24, 8] },
+      { "query": "retention_cohorts", "title": "Retention by first day", "display": "table", "percent": ["d1", "d3", "d7", "d14", "d30"], "at": [8, 0, 24, 10] }
+    ]
+  },
+  "Data health": {
+    "description": "Can the other dashboards be trusted?",
+    "cards": [
+      { "query": "event_loss", "title": "Missing events", "display": "table", "percent": ["missing_rate"], "at": [0, 0, 24, 8] },
+      { "query": "upload_delay", "title": "Upload delay", "display": "bar", "x": "delay", "y": ["events"], "at": [8, 0, 12, 7] },
+      { "query": "event_names", "title": "Events received", "display": "table", "at": [8, 12, 12, 7] },
+      { "query": "rejects", "title": "Rejected events", "display": "table", "at": [15, 0, 24, 6] }
+    ]
+  }
+}

@@ -112,7 +112,7 @@ See `schema/001_init.sql`. Main choices:
 
 The `dropped` count is stored on the first row of a batch only, so `sum(dropped)` over the view is correct.
 
-Verified on ClickHouse 25.8.33: segment replay across two partitions, retries landing in different months, and invalid client clocks. Query speed of the view at production volume is not yet measured (M3).
+Verified on ClickHouse 25.8.33: segment replay across two partitions, retries landing in different months, and invalid client clocks. Query speed is reported in [dashboards.md](dashboards.md#speed): 1.2 s for daily players and 3.7 s for session length, for 30 days over 60 million events; the level and retention cards are slower to scale.
 
 ## Expected load
 
@@ -133,11 +133,11 @@ The endpoint is one build-time value: a base URL plus prefix. Released games kee
 
 ## Milestones
 
-| Stage | Deliverable | Done when |
-|---|---|---|
-| M0 | Design, protocol, events, schema | Protocol v1 is approved and frozen |
-| M1 | `gueltad` | Killing the process or stopping ClickHouse loses no acknowledged event and shows no duplicates; load test passes |
-| M2 | SDK | Offline, slow network, blocked storage and killed page tests pass in a real browser |
-| M3 | Metabase dashboards | Funnel and retention match a synthetic data set with known answers |
-| M4 | Pilot in one game | Loss is quantified against an independent count |
-| M5 | Public release | CI, examples and deployment guide complete |
+| Stage | Deliverable | Done when | Status |
+|---|---|---| --- |
+| M0 | Design, protocol, events, schema | Protocol v1 is approved and frozen | Done |
+| M1 | `gueltad` | Killing the process or stopping ClickHouse loses no acknowledged event and shows no duplicates; load test passes | Done |
+| M2 | SDK | Offline, slow network, blocked storage and killed page tests pass in a real browser | Done |
+| M3 | Metabase dashboards | Funnel and retention match a synthetic data set with known answers | Done |
+| M4 | Pilot in one game | Loss is quantified against an independent count | **Next** |
+| M5 | Public release | CI, examples and deployment guide complete | Planned |

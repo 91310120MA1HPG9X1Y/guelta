@@ -4,7 +4,7 @@ Offline-first telemetry for web games played on low-end phones and unreliable ne
 
 A *guelta* is a pool in the Sahara that holds water between rare rains. The SDK works the same way: events collect on the device and drain when the network allows.
 
-> **Status: M2.** Protocol v1 is frozen; the server and the browser SDK work. Neither has been used in production.
+> **Status: M0 to M3 are done.** Protocol v1 is frozen; the server, the browser SDK and the dashboards work and are tested, but not yet used in production. Next is [M4](docs/design.md#milestones), a pilot in one game.
 
 ## What it is for
 
@@ -24,6 +24,7 @@ game + SDK  ->  reverse proxy  ->  gueltad (Go)  ->  ClickHouse  ->  Metabase
 | [docs/design.md](docs/design.md) | Architecture, guarantees, failure handling, milestones |
 | [docs/protocol.md](docs/protocol.md) | Wire protocol v1 |
 | [docs/events.md](docs/events.md) | Event catalogue and naming rules |
+| [docs/dashboards.md](docs/dashboards.md) | Metabase setup and what each number means |
 | [docs/privacy.md](docs/privacy.md) | What is and is not collected |
 | [schema/001_init.sql](schema/001_init.sql) | ClickHouse schema |
 
@@ -66,6 +67,8 @@ go test -tags e2e ./test -run Load -v                            # run alone
 cd sdk && npx playwright-core install chromium                   # once
 npm run build && npm test                                        # SDK in real Chromium
 npm run test:stack                                               # browser to ClickHouse; needs Docker
+
+cd .. && node --test dashboards/dashboards.test.mjs              # needs Docker and about 4 GB of memory
 ```
 
 ## License
