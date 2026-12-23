@@ -1,0 +1,17 @@
+<!-- ClickHouse's own logs would otherwise outgrow the telemetry on a small server. -->
+<clickhouse>
+    <max_server_memory_usage>2600000000</max_server_memory_usage>
+    <logger><level>warning</level><size>50M</size><count>3</count></logger>
+    <query_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_log>
+    <part_log remove="1"/>
+    <trace_log remove="1"/>
+    <text_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <query_thread_log remove="1"/>
+    <query_views_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <latency_log remove="1"/>
+    <asynchronous_insert_log remove="1"/>
+</clickhouse>

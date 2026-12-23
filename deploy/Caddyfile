@@ -1,0 +1,18 @@
+{
+	admin off
+	http_port {$HTTP_PORT}
+	https_port {$HTTPS_PORT}
+	# These loggers record player addresses and user agents when a request fails.
+	log {
+		exclude http.log.error http.handlers.reverse_proxy http.stdlib
+	}
+}
+
+# Certificates are automatic. No access log, so player addresses are not stored.
+# Caddy discards any X-Forwarded-For sent by the client and sets its own.
+{$GUELTA_HOST} {
+	handle /g/* {
+		reverse_proxy 127.0.0.1:{$GUELTA_PORT}
+	}
+	respond 404
+}

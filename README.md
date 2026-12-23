@@ -25,6 +25,7 @@ game + SDK  ->  reverse proxy  ->  gueltad (Go)  ->  ClickHouse  ->  Metabase
 | [docs/protocol.md](docs/protocol.md) | Wire protocol v1 |
 | [docs/events.md](docs/events.md) | Event catalogue and naming rules |
 | [docs/dashboards.md](docs/dashboards.md) | Metabase setup and what each number means |
+| [docs/deploy.md](docs/deploy.md) | Running everything on one server |
 | [docs/privacy.md](docs/privacy.md) | What is and is not collected |
 | [schema/001_init.sql](schema/001_init.sql) | ClickHouse schema |
 
@@ -45,6 +46,8 @@ cd sdk && npm ci && npm run build     # dist/guelta.js and dist/guelta.mjs
 Without `consent: "granted"`, events wait in memory until `g.setConsent("granted")`. An empty `endpoint` disables the SDK. See [docs/events.md](docs/events.md) for event names.
 
 ## Running the server
+
+To run everything on one server with Docker, follow [docs/deploy.md](docs/deploy.md). To run `gueltad` alone:
 
 Needs Go 1.26+ to build and ClickHouse 25.3+ to run.
 
@@ -69,6 +72,7 @@ npm run build && npm test                                        # SDK in real C
 npm run test:stack                                               # browser to ClickHouse; needs Docker
 
 cd .. && node --test dashboards/dashboards.test.mjs              # needs Docker and about 4 GB of memory
+node --test deploy/deploy.test.mjs                               # needs Docker Compose and about 5 GB of memory
 ```
 
 ## License

@@ -1,0 +1,76 @@
+# Guelta on one server. See docs/deploy.md.
+# Only Caddy is public; everything else listens on 127.0.0.1 or not at all.
+name: guelta
+
+x-common: &common
+  restart: unless-stopped
+  logging: { driver: local, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  caddy:
+    <<: *common
+    image: caddy:2-alpine
+    # Host networking keeps the player's real address, over IPv6 too. A published port may
+    # replace it with the bridge's, and then all players would share one rate limit.
+    network_mode: host
+    environment:
+      GUELTA_HOST: ${GUELTA_HOST:?set it in .env}
+      GUELTA_PORT: ${GUELTA_PORT:-8080}
+      HTTP_PORT: ${HTTP_PORT:-80}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+  gueltad:
+    <<: *common
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    stop_grace_period: 30s
+    environment:
+      GUELTA_CLICKHOUSE_PASSWORD: ${GUELTAD_DB_PASSWORD:?set it in .env}
+    ports:
+      - 127.0.0.1:${GUELTA_PORT:-8080}:8080
+      - 127.0.0.1:${ADMIN_PORT:-9090}:9090
+    volumes:
+      - ${GUELTAD_CONFIG:-./gueltad.local.json}:/etc/gueltad.json:ro
+      - spool:/spool
+
+  clickhouse:
+    <<: *common
+    image: clickhouse/clickhouse-server:25.8
+    stop_grace_period: 60s
+    mem_limit: 3g
+    ulimits: { nofile: 262144 }
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set it in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "1"
+      GUELTAD_DB_PASSWORD: ${GUELTAD_DB_PASSWORD:?set it in .env}
+      METABASE_DB_PASSWORD: ${METABASE_DB_PASSWORD:?set it in .env}
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - ./clickhouse/small-server.xml:/etc/clickhouse-server/config.d/small-server.xml:ro
+      # Run at every start; both only add what is missing.
+      - ../schema/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./clickhouse/users.sh:/docker-entrypoint-initdb.d/002_users.sh:ro
+
+  metabase:
+    <<: *common
+    image: metabase/metabase:v0.66.2.3
+    mem_limit: 2g
+    environment:
+      JAVA_OPTS: ${METABASE_JAVA_OPTS:--Xmx1200m}
+      MB_DB_FILE: /metabase/metabase.db
+      MB_ANON_TRACKING_ENABLED: "false"
+    ports:
+      - 127.0.0.1:${METABASE_PORT:-3000}:3000
+    volumes:
+      - metabase:/metabase
+
+volumes: { caddy: {}, spool: {}, clickhouse: {}, metabase: {} }
+
+networks:
+  default:
+    ipam:
+      # Fixed, because gueltad trusts the gateway address: that is how Caddy reaches it.
+      config: [{ subnet: 172.30.53.0/24, gateway: 172.30.53.1 }]
