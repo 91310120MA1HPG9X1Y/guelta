@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
 	"strings"
 	"time"
 
+	"guelta/internal/appkey"
 	"guelta/internal/metrics"
 	"guelta/internal/protocol"
 	"guelta/internal/spool"
@@ -26,6 +28,7 @@ type Limits struct {
 type Config struct {
 	Prefix         string
 	Apps           map[string]string // write key to app ID
+	KeySecret      string            // accepts keys issued with it; if empty, they get 503
 	TrustedProxies []netip.Prefix
 	CountryHeader  string
 	Limits         Limits
@@ -38,15 +41,19 @@ type Server struct {
 	now   func() time.Time
 	byIP  *limiter[netip.Addr]
 	byApp *limiter[string]
+	log   *slog.Logger
+	warn  *limiter[string] // anyone can send a bad key, so the log must not grow with them
 
 	requests, events, rejects, dropped *metrics.Counter
 }
 
-func New(cfg Config, sp *spool.Spool, reg *metrics.Registry) *Server {
+func New(cfg Config, sp *spool.Spool, reg *metrics.Registry, log *slog.Logger) *Server {
 	s := &Server{
 		cfg: cfg, spool: sp, reg: reg, now: time.Now,
 		byIP:     newLimiter[netip.Addr](cfg.Limits.IPPerSecond, cfg.Limits.IPBurst),
 		byApp:    newLimiter[string](cfg.Limits.AppPerSecond, cfg.Limits.AppBurst),
+		log:      log,
+		warn:     newLimiter[string](1.0/60, 1),
 		requests: reg.Counter("guelta_requests_total"),
 		events:   reg.Counter("guelta_events_total"),
 		rejects:  reg.Counter("guelta_rejects_total"),
@@ -116,13 +123,17 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) int {
 	if viaProxy && s.cfg.CountryHeader != "" {
 		country = countryCode(r.Header.Get(s.cfg.CountryHeader))
 	}
+	var unknown string
 	b, err := protocol.Parse(body, received, country, func(key string) (string, bool) {
-		app, ok := s.cfg.Apps[key]
-		return app, ok
+		if app, ok := s.cfg.Apps[key]; ok {
+			return app, true
+		}
+		unknown = key
+		return appkey.Verify(s.cfg.KeySecret, key)
 	})
 	switch {
 	case errors.Is(err, protocol.ErrUnknownKey):
-		return http.StatusForbidden
+		return s.refuseKey(unknown)
 	case errors.Is(err, protocol.ErrTooMany):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, protocol.ErrMalformed):
@@ -143,6 +154,23 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) int {
 		s.rejects.Add(fmt.Sprintf("%s,reason=%q", app, reason), n)
 	}
 	return http.StatusNoContent
+}
+
+// refuseKey returns the status for a key that was not accepted. A 403 makes the client
+// delete its events, so it is only for keys that are known to be wrong.
+func (s *Server) refuseKey(key string) int {
+	app, issued := appkey.Claimed(key)
+	if !issued {
+		return http.StatusForbidden
+	}
+	status, reason := http.StatusForbidden, "signed with another secret, or forged; clients delete these events"
+	if s.cfg.KeySecret == "" {
+		status, reason = http.StatusServiceUnavailable, "no key secret is set; clients keep these events and retry"
+	}
+	if s.warn.allow("") {
+		s.log.Warn("issued key refused", "claimed_app", app, "status", status, "reason", reason)
+	}
+	return status
 }
 
 // clientIP returns the nearest address that is not a trusted proxy, and whether the

@@ -58,6 +58,8 @@ go build -o bin/gueltad ./cmd/gueltad
 GUELTA_CLICKHOUSE_PASSWORD=... bin/gueltad -config gueltad.json
 ```
 
+To add apps without editing `apps` or restarting, start it with `GUELTA_KEY_SECRET` set (`openssl rand -hex 24`; never change it). With the same variable set, `bin/gueltad -key my-game` prints a key that works at once. Remove the example's `demo` app before going live: its key is public.
+
 Put a TLS reverse proxy in front of `listen`, list it in `trusted_proxies` and have it set `X-Forwarded-For`; otherwise all players share one rate limit. Keep `admin_listen` private.
 
 ## Tests

@@ -20,6 +20,7 @@ const ports = {};
 const env = {
   ...process.env, GUELTA_HOST: "localhost", GUELTAD_CONFIG: join(dir, "gueltad.json"),
   CLICKHOUSE_ADMIN_PASSWORD: "admin1", GUELTAD_DB_PASSWORD: "writer1", METABASE_DB_PASSWORD: "reader1",
+  GUELTA_KEY_SECRET: "test-secret-0123456789-0123456789",
   METABASE_JAVA_OPTS: "-Xmx1200m -XX:TieredStopAtLevel=1 -XX:+UseSerialGC", // starts faster, runs slower
 };
 const compose = async (...args) =>
@@ -43,10 +44,10 @@ async function until(what, f, ms) {
 let q = 0;
 const sid = "1".repeat(32);
 /** Sends one event as the browser would; returns the status. */
-const send = (from, headers = {}, body) =>
+const send = (from, headers = {}, body, key = "pk_test") =>
   new Promise((ok, fail) => {
     const now = Date.now();
-    body ??= JSON.stringify({ v: 1, key: "pk_test", uid: "2".repeat(32), sid, t0: now, sent: now, av: "1", sv: "1", ev: [{ q: ++q, n: "hello", t: now, a: 0 }] });
+    body ??= JSON.stringify({ v: 1, key, uid: "2".repeat(32), sid, t0: now, sent: now, av: "1", sv: "1", ev: [{ q: ++q, n: "hello", t: now, a: 0 }] });
     https.request({ host: "127.0.0.1", servername: "localhost", port: ports.HTTPS_PORT, path: "/g/v1/b", method: "POST", localAddress: from, rejectUnauthorized: false, agent: false, headers: { Host: `localhost:${ports.HTTPS_PORT}`, "Content-Type": "text/plain", ...headers } },
       (r) => { r.resume(); ok(r.statusCode); }).on("error", fail).end(body);
   });
@@ -81,6 +82,11 @@ async function events() {
   assert.equal(await send("127.0.0.1", { "X-Forwarded-For": "203.0.113.9" }), 429, "a forged address was believed");
   assert.equal(await send("127.0.0.2"), 204, "two players share one limit");
   assert.equal(await send("127.0.0.3", {}, "{}"), 400, "the check in docs/deploy.md");
+  // A game that is in no list, while gueltad keeps running.
+  const key = await compose("exec", "-T", "gueltad", "/gueltad", "-key", "later-game");
+  assert.equal(await send("127.0.0.5", {}, undefined, key), 204, "an issued key was refused");
+  assert.equal(await send("127.0.0.6", {}, undefined, key.replace("later", "other")), 403, "a forged key was accepted");
+  await until("the new game's row", async () => (await sql("metabase", "reader1", "SELECT count() FROM guelta.events WHERE app = 'later-game'")) == "1", 90e3);
   await until("rows", async () => (await sql("metabase", "reader1", "SELECT count() FROM guelta.events WHERE app = 'test'")) == "2", 90e3);
 }
 
@@ -121,7 +127,7 @@ async function unlogged() {
 async function replaced() {
   await compose("up", "-d", "--force-recreate", "--no-deps", "clickhouse", "metabase");
   await Promise.all([
-    until("ClickHouse", async () => (await sql("metabase", "reader1", "SELECT count() FROM guelta.events")) == "2", 60e3),
+    until("ClickHouse", async () => (await sql("metabase", "reader1", "SELECT count() FROM guelta.events")) == "3", 60e3),
     until("Metabase", async () => (await metabase("session/properties"))["has-user-setup"] === true, 180e3),
   ]);
 }

@@ -8,9 +8,9 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 
+	"guelta/internal/appkey"
 	"guelta/internal/loader"
 	"guelta/internal/server"
 	"guelta/internal/spool"
@@ -23,8 +23,9 @@ type config struct {
 	clickhouse          loader.Config
 }
 
-// Hyphens and dots are fine in an app ID; quotes and spaces are not.
-var appID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+// keySecretEnv holds the secret that signs issued keys. It is not in the file, which
+// must be readable by the container's user.
+const keySecretEnv = "GUELTA_KEY_SECRET"
 
 func loadConfig(path string) (*config, error) {
 	f, err := os.Open(path)
@@ -74,6 +75,7 @@ func loadConfig(path string) (*config, error) {
 			Prefix:        in.Prefix,
 			CountryHeader: in.CountryHeader,
 			Apps:          map[string]string{},
+			KeySecret:     os.Getenv(keySecretEnv),
 			Limits: server.Limits{
 				IPPerSecond:  cmp.Or(in.Limits.IPPerSecond, 50),
 				IPBurst:      cmp.Or(in.Limits.IPBurst, 500),
@@ -99,7 +101,7 @@ func loadConfig(path string) (*config, error) {
 		c.server.TrustedProxies = append(c.server.TrustedProxies, p)
 	}
 	for _, a := range in.Apps {
-		if !appID.MatchString(a.ID) || a.Key == "" {
+		if !appkey.ValidID(a.ID) || a.Key == "" {
 			return nil, fmt.Errorf("app %q needs a simple id and a key", a.ID)
 		}
 		if _, dup := c.server.Apps[a.Key]; dup {
@@ -107,8 +109,10 @@ func loadConfig(path string) (*config, error) {
 		}
 		c.server.Apps[a.Key] = a.ID
 	}
-	if len(c.server.Apps) == 0 {
-		return nil, errors.New("no apps configured")
+	if n := len(c.server.KeySecret); n > 0 && n < appkey.MinSecret {
+		return nil, fmt.Errorf("%s needs at least %d characters", keySecretEnv, appkey.MinSecret)
+	} else if n == 0 && len(c.server.Apps) == 0 {
+		return nil, fmt.Errorf("no apps configured and no %s", keySecretEnv)
 	}
 	return c, nil
 }

@@ -5,5 +5,5 @@
   "clickhouse": { "url": "http://clickhouse:8123/", "user": "gueltad" },
   "spool": { "dir": "/spool", "max_mb": 2048 },
   "trusted_proxies": ["172.30.53.1/32"],
-  "apps": [{ "id": "demo", "key": "pk_demo" }]
+  "apps": []
 }

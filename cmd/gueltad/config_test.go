@@ -6,7 +6,21 @@ import (
 	"testing"
 )
 
+func TestKeySecret(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	os.WriteFile(p, []byte(`{}`), 0o600)
+	t.Setenv(keySecretEnv, "0123456789abcdef0123456789abcdef")
+	if c, err := loadConfig(p); err != nil || c.server.KeySecret == "" {
+		t.Error("the app list should be optional with a secret:", err)
+	}
+	t.Setenv(keySecretEnv, "short")
+	if _, err := loadConfig("../../gueltad.example.json"); err == nil {
+		t.Error("accepted a short secret")
+	}
+}
+
 func TestConfig(t *testing.T) {
+	t.Setenv(keySecretEnv, "")
 	c, err := loadConfig("../../gueltad.example.json")
 	if err != nil || c.server.Apps["pk_demo"] != "demo" || c.server.Prefix != "/g" {
 		t.Fatal(c, err)

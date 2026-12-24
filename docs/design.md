@@ -91,13 +91,17 @@ request -> validate and normalise -> append to spool -> fsync -> 204
 - **Failed segments.** A segment is moved to `failed/` if it has more than 50 bad rows, is damaged on disk (its readable part is loaded first), or keeps failing for an unknown reason, including a read error, while others load. It never blocks later segments. To retry one, stop `gueltad`, move the file back to the spool directory and start again.
 - **Backpressure.** If ClickHouse is down the spool grows to its limit, then the server returns 503 and clients keep their data.
 - **Single writer.** A lock file prevents two processes from sharing a spool directory.
-- **Configuration.** Listen address, path prefix, ClickHouse URL, spool path and limit, trusted proxies, and the app list (ID and public key).
+- **Configuration.** Listen address, path prefix, ClickHouse URL, spool path and limit, trusted proxies, the secret for issued keys, and an optional list of apps with fixed keys.
 - **Operations.** `/healthz` and `/metrics` on a separate private listener. Health covers accepting data (disk and spool space), not ClickHouse. After a failed write each health check tries the disk again, so it recovers without traffic. Alert on `guelta_spool_oldest_seconds` (loading has stalled) and `guelta_spool_failed_segments`.
 - **Durability of ClickHouse.** By default ClickHouse does not fsync inserts, so a power cut could lose rows whose segment was already deleted. The schema turns fsync on.
 
+### Write keys
+
+An issued key is `pk1.<app ID>.<signature>`. The signature is HMAC-SHA256 of `guelta-key-v1:<app ID>` under `GUELTA_KEY_SECRET`, cut to 128 bits, in base64url. The server recomputes it, so a new app needs no configuration and no restart; `gueltad -key <app ID>` prints a key. To clients a key is an opaque string. The secret is permanent: after a change, released games get 403 and delete their events. If no secret is set at all, issued keys get 503, so clients keep their events. A single issued key cannot be revoked.
+
 ### Abuse
 
-The write key ships in client code and is not a secret. Protection is by body size, event count and rate limits. Per-IP limits must be generous because mobile carriers place many players behind one address. Per-app limits are the real ceiling. Defaults: 50 requests/s per IP (burst 500; IPv6 is grouped by /64) and 200 requests/s per app (burst 1000).
+The write key ships in client code and is not a secret. The signature only stops invented app IDs. Protection is by body size, event count and rate limits. Per-IP limits must be generous because mobile carriers place many players behind one address. Per-app limits are the real ceiling. Defaults: 50 requests/s per IP (burst 500; IPv6 is grouped by /64) and 200 requests/s per app (burst 1000).
 
 `ctx` is copied to every row, so it is capped at 16 entries and 1 KB. Invalid entries are ignored rather than failing the batch, because a 400 makes the client delete its data.
 

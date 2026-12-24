@@ -28,6 +28,8 @@ services:
     stop_grace_period: 30s
     environment:
       GUELTA_CLICKHOUSE_PASSWORD: ${GUELTAD_DB_PASSWORD:?set it in .env}
+      # Required, because without it every issued key gets 503 and no events arrive.
+      GUELTA_KEY_SECRET: ${GUELTA_KEY_SECRET:?set it in .env}
     ports:
       - 127.0.0.1:${GUELTA_PORT:-8080}:8080
       - 127.0.0.1:${ADMIN_PORT:-9090}:9090

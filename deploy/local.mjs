@@ -11,6 +11,7 @@ const login = { user: "admin@example.com", password: "guelta-Local-1" };
 const env = {
   ...process.env, GUELTA_HOST: "localhost", GUELTAD_CONFIG: "./gueltad.local.json",
   CLICKHOUSE_ADMIN_PASSWORD: "local", GUELTAD_DB_PASSWORD: "local", METABASE_DB_PASSWORD: "local",
+  GUELTA_KEY_SECRET: "local-only-secret-for-signing-keys",
 };
 const compose = (...args) =>
   execFileSync("docker", ["compose", "-p", "guelta-local", "--env-file", "/dev/null", "-f", `${here}compose.yaml`, ...args], { env, stdio: "inherit" });
@@ -18,10 +19,10 @@ const compose = (...args) =>
 if (process.argv[2] == "down") {
   compose("down");
 } else if (process.argv[2] == "up") {
-  if (!existsSync(`${here}gueltad.local.json`)) throw new Error("copy gueltad.example.json to gueltad.local.json and set your apps");
+  if (!existsSync(`${here}gueltad.local.json`)) throw new Error("copy gueltad.example.json to gueltad.local.json");
   const { apps } = JSON.parse(readFileSync(`${here}gueltad.local.json`));
   compose("up", "-d", "--build", "gueltad", "clickhouse", "metabase"); // no Caddy, so no public port
-  compose("restart", "gueltad"); // it reads the app list only at startup
+  compose("restart", "gueltad"); // it reads its configuration only at startup
   console.log("Collector: http://127.0.0.1:8080/g\nWaiting for Metabase, about a minute the first time...");
 
   const url = "http://127.0.0.1:3000";
@@ -36,7 +37,7 @@ if (process.argv[2] == "down") {
     });
     if (!r.ok) throw new Error(await r.text());
   }
-  const { dashboards } = await setup({ url, ...login, app: apps[0].id, clickhouse: { host: "clickhouse", port: 8123, ssl: false, user: "metabase", password: "local" } });
+  const { dashboards } = await setup({ url, ...login, app: apps?.[0]?.id ?? "demo", clickhouse: { host: "clickhouse", port: 8123, ssl: false, user: "metabase", password: "local" } });
   console.log(`Metabase login: ${login.user} ${login.password}`);
   for (const [name, d] of Object.entries(dashboards)) console.log(`${name}: ${url}/dashboard/${d.id}`);
 } else {

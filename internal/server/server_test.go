@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"net/netip"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"guelta/internal/appkey"
 	"guelta/internal/metrics"
 	"guelta/internal/spool"
 )
@@ -22,7 +25,7 @@ func setup(t *testing.T, maxBytes int64, lim Limits) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(sp.Close)
-	return New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: lim}, sp, &metrics.Registry{})
+	return New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: lim}, sp, &metrics.Registry{}, slog.New(slog.DiscardHandler))
 }
 
 func post(s *Server, body string) *httptest.ResponseRecorder {
@@ -47,6 +50,51 @@ func TestStatusCodes(t *testing.T) {
 		if w.Code != c.want || w.Body.Len() != 0 || w.Header().Get("Access-Control-Allow-Origin") != "*" {
 			t.Errorf("%s: %d %q %v, want %d", name, w.Code, w.Body, w.Header(), c.want)
 		}
+	}
+}
+
+func TestIssuedKeyNeedsNoConfiguration(t *testing.T) {
+	s := setup(t, 1<<20, Limits{1000, 1000, 1000, 1000})
+	secret := strings.Repeat("s", appkey.MinSecret)
+	key, err := appkey.Issue(secret, "new-game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := strings.Replace(good, `"pk"`, `"`+key+`"`, 1)
+	if c := post(s, issued).Code; c != 503 { // a 403 would make players delete their events
+		t.Error("without a secret:", c)
+	}
+	s.cfg.KeySecret = secret
+	for body, want := range map[string]int{issued: 204, good: 204, strings.Replace(issued, "new-game", "other", 1): 403} {
+		if c := post(s, body).Code; c != want {
+			t.Errorf("%d, want %d: %s", c, want, body)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.Private().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(w.Body.String(), `guelta_events_total{app="new-game"} 1`) {
+		t.Error(w.Body)
+	}
+}
+
+func TestRefusedIssuedKeyIsLogged(t *testing.T) {
+	s := setup(t, 1<<20, Limits{1000, 1000, 1000, 1000})
+	var out bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&out, nil))
+	s.cfg.KeySecret = strings.Repeat("s", appkey.MinSecret)
+	key, _ := appkey.Issue(strings.Repeat("x", appkey.MinSecret), "my-game")
+
+	post(s, strings.Replace(good, `"pk"`, `"nonsense"`, 1))
+	if out.Len() != 0 {
+		t.Error("logged a key that was never issued:", out.String())
+	}
+	for range 3 {
+		if c := post(s, strings.Replace(good, `"pk"`, `"`+key+`"`, 1)).Code; c != 403 {
+			t.Error(c)
+		}
+	}
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "claimed_app=my-game") || strings.Contains(got, key) {
+		t.Errorf("want one line without the key: %q", got)
 	}
 }
 
@@ -128,7 +176,7 @@ func TestHealthRecoversWithoutTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sp.Close)
-	s := New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: Limits{1000, 1000, 1000, 1000}}, sp, &metrics.Registry{})
+	s := New(Config{Prefix: "/g", Apps: map[string]string{"pk": "demo"}, Limits: Limits{1000, 1000, 1000, 1000}}, sp, &metrics.Registry{}, slog.New(slog.DiscardHandler))
 	health := func() int {
 		w := httptest.NewRecorder()
 		s.Private().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))

@@ -11,12 +11,12 @@ Only Caddy is public. Reach Metabase and the metrics through an SSH tunnel.
 ## Try it on your own machine
 
 ```sh
-cp deploy/gueltad.example.json deploy/gueltad.local.json   # app IDs and public keys
+cp deploy/gueltad.example.json deploy/gueltad.local.json   # server settings
 node deploy/local.mjs up                                   # prints the addresses and the login
 node deploy/local.mjs down                                 # stops it; data is kept
 ```
 
-This runs the same containers without Caddy, on 127.0.0.1 only, with fixed passwords. Use `http://127.0.0.1:8080/g` as the endpoint. A phone connected over USB reaches it at the same address after `adb reverse tcp:8080 tcp:8080`.
+This runs the same containers without Caddy, on 127.0.0.1 only, with fixed passwords. Use `http://127.0.0.1:8080/g` as the endpoint. Get a key with `docker exec guelta-local-gueltad-1 /gueltad -key my-game`; it works only on this local stack. A phone connected over USB reaches it at the same address after `adb reverse tcp:8080 tcp:8080`.
 
 ## Before you start
 
@@ -28,8 +28,8 @@ This runs the same containers without Caddy, on 127.0.0.1 only, with fixed passw
 
 ```sh
 cd deploy
-cp .env.example .env                          # host name and three generated passwords
-cp gueltad.example.json gueltad.local.json    # app IDs and public keys
+cp .env.example .env                          # host name, three passwords, key secret
+cp gueltad.example.json gueltad.local.json    # server settings
 chmod -R a+rX . ../schema                     # the containers' users must read these
 chmod 600 .env
 docker compose up -d --build
@@ -44,7 +44,7 @@ Then install the dashboards from your own machine:
 ssh -L 3000:127.0.0.1:3000 server             # open http://127.0.0.1:3000 and create the admin user
 METABASE_URL=http://127.0.0.1:3000 METABASE_USER=... METABASE_PASSWORD=... \
 CLICKHOUSE_HOST=clickhouse CLICKHOUSE_USER=metabase CLICKHOUSE_PASSWORD=... \
-GUELTA_APP=demo node dashboards/setup.mjs
+GUELTA_APP=my-game node dashboards/setup.mjs
 ```
 
 Create the Metabase admin right after the first start.
@@ -53,11 +53,15 @@ Create the Metabase admin right after the first start.
 
 | Task | Command, in `deploy/` |
 |---|---|
-| Add an app | edit `gueltad.local.json`, then `docker compose restart gueltad` |
+| Add an app | `docker compose exec gueltad /gueltad -key my-game` prints its key, which works at once |
 | Update gueltad | `git pull && docker compose up -d --build gueltad` |
 | Health | `curl 127.0.0.1:9090/healthz` |
 | Loading stalled? | `curl -s 127.0.0.1:9090/metrics \| grep guelta_spool` |
 | Logs | `docker compose logs -f gueltad` |
+
+The same app ID and secret always give the same key. **Issue the key of a released game on the production server:** the local stack signs with its own secret, so its keys get 403 in production and the SDK deletes the events. The log then says `issued key refused`, at most once a minute. Dashboards need no change: type the new ID into the App filter. Keys listed under `apps` in `gueltad.local.json` also work, but editing that list needs a restart; it may be empty.
+
+**Never change or lose `GUELTA_KEY_SECRET`.** Released games would get 403, and the SDK then deletes their events. Keep a copy outside the server.
 
 While gueltad restarts, clients keep their events and retry. `docker compose down` is safe; **`down -v` deletes all data**.
 

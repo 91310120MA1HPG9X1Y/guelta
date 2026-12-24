@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"guelta/internal/appkey"
 	"guelta/internal/loader"
 	"guelta/internal/metrics"
 	"guelta/internal/server"
@@ -19,7 +21,17 @@ import (
 
 func main() {
 	path := flag.String("config", "gueltad.json", "configuration file")
+	app := flag.String("key", "", "print the write key for this app ID and exit; needs "+keySecretEnv)
 	flag.Parse()
+	if *app != "" {
+		key, err := appkey.Issue(os.Getenv(keySecretEnv), *app)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(key)
+		return
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(*path, log); err != nil {
 		log.Error("gueltad stopped", "error", err)
@@ -42,7 +54,7 @@ func run(path string, log *slog.Logger) error {
 	defer stop()
 
 	reg := &metrics.Registry{}
-	srv := server.New(cfg.server, sp, reg)
+	srv := server.New(cfg.server, sp, reg, log)
 	ld := loader.New(cfg.clickhouse, sp, reg, log)
 
 	public := &http.Server{
@@ -61,7 +73,11 @@ func run(path string, log *slog.Logger) error {
 	}
 	loaderDone := make(chan struct{})
 	go func() { ld.Run(ctx); close(loaderDone) }()
-	log.Info("gueltad started", "listen", cfg.listen, "admin", cfg.adminListen, "apps", len(cfg.server.Apps), "backlog", sp.Stats().Sealed)
+	log.Info("gueltad started", "listen", cfg.listen, "admin", cfg.adminListen, "apps", len(cfg.server.Apps), "issued_keys", cfg.server.KeySecret != "", "backlog", sp.Stats().Sealed)
+
+	if cfg.server.KeySecret == "" {
+		log.Warn("no " + keySecretEnv + ": issued keys get 503 until it is set; only keys listed in apps work")
+	}
 
 	select {
 	case err = <-failed:
