@@ -38,12 +38,26 @@ cd sdk && npm ci && npm run build     # dist/guelta.js and dist/guelta.mjs
 ```html
 <script src="guelta.js"></script>
 <script>
-  const g = guelta.init({ endpoint: "https://t.example.com/g", key: "pk_demo", version: "1.4.0", consent: "granted" });
+  const g = guelta.init({ endpoint: "https://t.example.com/g", key: "YOUR_WRITE_KEY", version: "1.4.0", consent: "granted" });
   g.track("level_start", { level: 3, attempt: 1 });
 </script>
 ```
 
 Without `consent: "granted"`, events wait in memory until `g.setConsent("granted")`. An empty `endpoint` disables the SDK. See [docs/events.md](docs/events.md) for event names.
+
+### Getting a key
+
+Each game needs a write key, issued on the server that will receive its events. On a server set up with [docs/deploy.md](docs/deploy.md), in `deploy/`:
+
+```sh
+docker compose exec gueltad /gueltad -key my-game     # prints pk1.my-game.<signature>
+```
+
+The key works at once, with no configuration or restart.
+
+- **App ID** (`my-game`): 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. It names the game in the dashboards. The same ID always gives the same key on one server, so check that no other game uses it.
+- **The key is public** and ships in the game. `GUELTA_KEY_SECRET`, which signs it, must never leave the server or change.
+- **No access to the server?** Ask its operator for a key. Do not make one up or sign one with another secret: the server answers 403 and the SDK deletes the events.
 
 ## Running the server
 
